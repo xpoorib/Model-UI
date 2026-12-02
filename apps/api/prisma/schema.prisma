@@ -1,0 +1,373 @@
+// Model UI — database schema
+// PostgreSQL + Prisma ORM
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum Plan {
+  FREE
+  PRO
+  TEAM
+}
+
+enum ProviderType {
+  OPENAI
+  ANTHROPIC
+  GEMINI
+  AZURE_OPENAI
+  OPENAI_COMPATIBLE
+}
+
+enum ProviderStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum ProviderHealth {
+  UNKNOWN
+  OK
+  ERROR
+}
+
+enum CredentialStatus {
+  ACTIVE
+  DISABLED
+  EXPIRED
+  REVOKED
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+  SYSTEM
+}
+
+enum MessageStatus {
+  COMPLETED
+  STREAMING
+  FAILED
+  STOPPED
+}
+
+enum OrgRole {
+  OWNER
+  MEMBER
+}
+
+model User {
+  id             String        @id @default(cuid())
+  name           String
+  email          String        @unique
+  passwordHash   String
+  avatarUrl      String?
+  role           Role          @default(USER)
+  isDisabled     Boolean       @default(false)
+  emailVerified  Boolean       @default(false)
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  preferences    Json?
+  lastLoginAt    DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  sessions         Session[]
+  passwordResets   PasswordResetToken[]
+  conversations    Conversation[]
+  promptTemplates  PromptTemplate[]
+  createdProviders AiProvider[]          @relation("ProviderCreator")
+  createdKeys      AiCredential[]        @relation("CredentialCreator")
+  uploadedFiles    UploadedFile[]
+  usageRecords     UsageRecord[]
+  auditLogs        AuditLog[]
+  memberships      OrganizationMember[]
+  ownedOrgs        Organization[]        @relation("OrgOwner")
+  messageAttachments MessageAttachment[]
+
+  @@index([organizationId])
+}
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  ownerId   String
+  owner     User     @relation("OrgOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  plan      Plan     @default(FREE)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  members        OrganizationMember[]
+  users          User[]
+  providers      AiProvider[]
+  conversations  Conversation[]
+  templates      PromptTemplate[]
+  usageRecords   UsageRecord[]
+  auditLogs      AuditLog[]
+}
+
+model OrganizationMember {
+  id             String      @id @default(cuid())
+  organizationId String
+  userId         String
+  role           OrgRole     @default(MEMBER)
+  joinedAt       DateTime    @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+}
+
+model AiProvider {
+  id                 String          @id @default(cuid())
+  organizationId     String
+  name               String
+  providerType       ProviderType
+  baseUrl            String?
+  apiVersion         String?
+  status             ProviderStatus  @default(ACTIVE)
+  isDefault          Boolean         @default(false)
+  healthStatus       ProviderHealth  @default(UNKNOWN)
+  lastHealthCheckAt  DateTime?
+  createdById        String?
+  createdBy          User?           @relation("ProviderCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  credentials  AiCredential[]
+  models       AiModel[]
+  usageRecords UsageRecord[]
+
+  @@index([organizationId])
+}
+
+model AiCredential {
+  id              String           @id @default(cuid())
+  organizationId  String
+  aiProviderId    String
+  name            String
+  encryptedApiKey String
+  keyVersion      Int              @default(1)
+  maskedApiKey    String           @default("••••")
+  usageLimit      Int?
+  usageCount      Int              @default(0)
+  lastUsedAt      DateTime?
+  status          CredentialStatus @default(ACTIVE)
+  expiresAt       DateTime?
+  createdById     String?
+  createdBy       User?            @relation("CredentialCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  provider AiProvider @relation(fields: [aiProviderId], references: [id], onDelete: Cascade)
+
+  @@index([aiProviderId])
+  @@index([organizationId])
+}
+
+model AiModel {
+  id               String   @id @default(cuid())
+  aiProviderId     String
+  modelId          String
+  displayName      String
+  contextWindow    Int?
+  supportsStreaming Boolean @default(true)
+  supportsFiles    Boolean @default(false)
+  supportsTools    Boolean @default(false)
+  isActive         Boolean @default(true)
+  priceInput       Float?
+  priceOutput      Float?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  provider     AiProvider     @relation(fields: [aiProviderId], references: [id], onDelete: Cascade)
+  conversations Conversation[] @relation("ConversationModel")
+  messages     Message[]      @relation("MessageModel")
+
+  @@unique([aiProviderId, modelId])
+  @@index([aiProviderId])
+}
+
+model Conversation {
+  id            String    @id @default(cuid())
+  userId        String
+  organizationId String
+  title         String    @default("New chat")
+  modelId       String?
+  systemPrompt  String?
+  temperature   Float?
+  maxTokens     Int?
+  topP          Float?
+  isPinned      Boolean   @default(false)
+  isArchived    Boolean   @default(false)
+  deletedAt     DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  model        AiModel?     @relation("ConversationModel", fields: [modelId], references: [id], onDelete: SetNull)
+  messages     Message[]
+  usageRecords UsageRecord[]
+
+  @@index([userId, isArchived, deletedAt])
+  @@index([organizationId])
+  @@index([updatedAt])
+}
+
+model Message {
+  id             String        @id @default(cuid())
+  conversationId String
+  role           MessageRole
+  content        String
+  modelId        String?
+  providerId     String?
+  tokenUsage     Json?
+  latencyMs      Int?
+  status         MessageStatus @default(COMPLETED)
+  error          String?
+  parentId       String?
+  deletedAt      DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  conversation Conversation          @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  model        AiModel?              @relation("MessageModel", fields: [modelId], references: [id], onDelete: SetNull)
+  parent       Message?              @relation("MessageThread", fields: [parentId], references: [id], onDelete: NoAction, map: "Message_parent_id_fkey")
+  children     Message[]             @relation("MessageThread")
+  attachments  MessageAttachment[]
+
+  @@index([conversationId, createdAt])
+  @@index([parentId])
+}
+
+model MessageAttachment {
+  id         String   @id @default(cuid())
+  messageId  String
+  fileId     String
+  uploaderId String?
+  createdAt  DateTime @default(now())
+
+  message  Message      @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  file     UploadedFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  uploader User?        @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
+
+  @@index([messageId])
+}
+
+model UploadedFile {
+  id         String   @id @default(cuid())
+  uploaderId String?
+  storageKey String   @unique
+  fileName   String
+  fileSize   Int
+  mimeType   String
+  checksum   String
+  createdAt  DateTime @default(now())
+
+  uploader    User?               @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
+  attachments MessageAttachment[]
+}
+
+model PromptTemplate {
+  id             String   @id @default(cuid())
+  userId         String
+  organizationId String?
+  title          String
+  content        String
+  variablesJson  Json     @default("[]")
+  category       String?
+  tags           String[] @default([])
+  isFavorite     Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+}
+
+model UsageRecord {
+  id              String   @id @default(cuid())
+  userId          String
+  organizationId  String
+  providerId      String?
+  modelId         String   @default("unknown")
+  conversationId  String?
+  promptTokens    Int      @default(0)
+  completionTokens Int     @default(0)
+  totalTokens     Int      @default(0)
+  estimatedCost   Float?
+  createdAt       DateTime @default(now())
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  provider     AiProvider?   @relation(fields: [providerId], references: [id], onDelete: SetNull)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([organizationId, createdAt])
+  @@index([modelId])
+}
+
+model AuditLog {
+  id             String   @id @default(cuid())
+  organizationId String?
+  userId         String?
+  action         String
+  resourceType   String
+  resourceId     String?
+  metadata       Json?
+  ipAddress      String?
+  userAgent      String?
+  createdAt      DateTime @default(now())
+
+  user         User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  @@index([action])
+  @@index([userId, createdAt])
+}
+
+model Session {
+  id               String    @id @default(cuid())
+  userId           String
+  refreshTokenHash String    @unique
+  deviceLabel      String?
+  deviceId         String?
+  ipAddress        String?
+  userAgent        String?
+  lastUsedAt       DateTime  @default(now())
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
